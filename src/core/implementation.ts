@@ -5,6 +5,7 @@
 // Each technology gets 3-7 questions, so the tool holds 30+ questions in total
 // but any one user answers roughly 10-15.
 
+import { CONSULT_TEXT, applies, legalLayer, type LawId } from './laws';
 import type { Answers, Option } from './questions';
 import type { Leaf } from './tree';
 
@@ -48,8 +49,7 @@ export const GROUP_TITLES: Record<Group, string> = {
 };
 
 const o = (value: string, label: string): Option => ({ value, label });
-const isUS = (c: Ctx) => c.base.law === 'us' || c.base.law === 'both' || c.base.law === 'unsure';
-const isEU = (c: Ctx) => c.base.law === 'eu' || c.base.law === 'both' || c.base.law === 'unsure';
+const has = (c: Ctx, law: LawId) => applies(c.base, law);
 
 export const IMPL_QUESTIONS: ImplQuestion[] = [
   // ---- Differential privacy (central and local) ----
@@ -61,7 +61,7 @@ export const IMPL_QUESTIONS: ImplQuestion[] = [
   {
     id: 'dp.unit', group: 'dp',
     text: 'Can one person contribute to more than one cell or record?',
-    help: 'A trial participant with both nausea and headache appears in two cells.',
+    help: 'A customer with two kinds of purchase, or a trial participant with two side effects, appears in two cells.',
     options: [o('no', 'No, one person affects one cell'), o('bounded', 'Yes, but we can cap it'), o('unbounded', 'Yes, with no natural cap')],
   },
   {
@@ -200,25 +200,44 @@ export const IMPL_QUESTIONS: ImplQuestion[] = [
     options: [o('yes', 'Yes'), o('no', 'No')],
   },
 
-  // ---- Law (every path) ----
-  {
-    id: 'law.covered', group: 'law',
-    text: 'Does the data come from a HIPAA covered entity (hospital, insurer, clinic) or its contractor?',
-    appliesWhen: isUS,
-    options: [o('yes', 'Yes'), o('no', 'No'), o('unsure', 'Not sure')],
-  },
+  // ---- Law (every path). One follow-up per law that Q5 triggered. ----
   {
     id: 'law.safeHarbor', group: 'law',
-    text: 'Could you remove all 18 Safe Harbor identifiers and still do what you need?',
+    text: 'HIPAA: could you remove all 18 Safe Harbor identifiers and still do what you need?',
     help: 'Includes names, all dates more specific than the year, and ZIP codes beyond the first 3 digits.',
-    appliesWhen: (c) => isUS(c) && c.impl['law.covered'] === 'yes',
+    appliesWhen: (c) => has(c, 'hipaa'),
     options: [o('yes', 'Yes'), o('no', 'No, we need some of them')],
   },
   {
     id: 'law.gdpr', group: 'law',
-    text: 'Could anyone, using reasonably likely means, link the released data back to a person?',
-    appliesWhen: isEU,
+    text: 'GDPR: could anyone, using reasonably likely means, link the released data back to a person?',
+    appliesWhen: (c) => has(c, 'gdpr'),
     options: [o('yes', 'Yes'), o('no', 'No'), o('unsure', 'Not sure')],
+  },
+  {
+    id: 'law.ccpa', group: 'law',
+    text: 'CCPA: can you publicly commit not to re-identify, and bind recipients to the same by contract?',
+    // HIPAA-covered data is exempt from CCPA, so the question only matters without it.
+    appliesWhen: (c) => has(c, 'ccpa') && !has(c, 'hipaa'),
+    options: [o('yes', 'Yes'), o('no', 'No')],
+  },
+  {
+    id: 'law.coppa', group: 'law',
+    text: 'COPPA: do you have verifiable parental consent for the collection?',
+    appliesWhen: (c) => has(c, 'coppa'),
+    options: [o('yes', 'Yes'), o('no', 'No, or not yet')],
+  },
+  {
+    id: 'law.ferpa', group: 'law',
+    text: 'FERPA: who receives the records?',
+    appliesWhen: (c) => has(c, 'ferpa'),
+    options: [o('study', 'Researchers doing a study for the school, under a written agreement'), o('other', 'Anyone else, including the public')],
+  },
+  {
+    id: 'law.foia', group: 'law',
+    text: 'FOIA: does the submission include trade secrets or confidential commercial information?',
+    appliesWhen: (c) => has(c, 'foia'),
+    options: [o('yes', 'Yes'), o('no', 'No')],
   },
   {
     id: 'law.audience', group: 'law',
@@ -436,7 +455,7 @@ function kaPlan(c: Ctx): Decision[] {
       ? pend('Generalization', 'Which quasi-identifiers')
       : {
           topic: 'Generalization',
-          choice: qi === 'few' ? 'Full-domain generalization' : 'Multidimensional (Mondrian), dates to year or shifted per patient, ZIP to 3 digits',
+          choice: qi === 'few' ? 'Full-domain generalization' : 'Multidimensional (Mondrian), dates to year or shifted per person, ZIP to 3 digits',
           why:
             qi === 'few'
               ? 'With few coarse columns, generalizing each column uniformly (e.g. with the ARX tool) is simple and easy to explain.'
@@ -467,7 +486,7 @@ function kaPlan(c: Ctx): Decision[] {
           choice: drop === 'yes' ? 'Suppress up to 5% of records' : 'Generalize further, no suppression',
           why:
             drop === 'yes'
-              ? 'Dropping a few outliers (the oldest patient, the one rural ZIP) saves the rest of the table from heavy generalization. Report how many were dropped.'
+              ? 'Dropping a few outliers (the oldest person, the one rural ZIP) saves the rest of the table from heavy generalization. Report how many were dropped.'
               : 'Outliers have to be merged by coarsening, so expect wider age bands and fewer ZIP digits.',
         },
   );
@@ -578,7 +597,7 @@ function mpcPlan(c: Ctx): Decision[] {
   d.push({
     topic: 'Output',
     choice: base.outside === 'likely' || impl['law.audience'] === 'public' ? 'Add DP to the result' : 'Restrict who sees the result',
-    why: 'MPC hides the inputs, not what the output itself reveals. A total over three hospitals can still expose one of them.',
+    why: 'MPC hides the inputs, not what the output itself reveals. A total over three organizations can still expose one of them.',
   });
   return d;
 }
@@ -605,40 +624,100 @@ function supPlan(c: Ctx): Decision[] {
 function lawPlan(c: Ctx): Decision[] {
   const { impl, base } = c;
   const d: Decision[] = [];
-  if (isUS(c)) {
-    const cov = impl['law.covered'];
-    if (!cov) d.push(pend('HIPAA', 'Does the data come from a HIPAA covered entity'));
-    else if (cov === 'yes') {
-      const sh = impl['law.safeHarbor'];
-      d.push(
-        !sh
-          ? pend('HIPAA route', 'Could you remove all 18 Safe Harbor identifiers')
-          : {
-              topic: 'HIPAA route',
-              choice: sh === 'yes' ? 'Safe Harbor, 45 CFR 164.514(b)(2)' : 'Expert Determination, 45 CFR 164.514(b)(1)',
-              why:
-                sh === 'yes'
-                  ? 'Remove the 18 listed identifiers and have no actual knowledge that the rest could identify someone.'
-                  : 'A qualified expert certifies the re-identification risk is very small. The DP or k-anonymity analysis above is the evidence for that report.',
-            },
-      );
-    } else if (cov === 'no') {
-      d.push({ topic: 'HIPAA', choice: 'Probably does not apply', why: 'Health data outside covered entities can still fall under the FTC Act and state laws such as Washington’s My Health My Data Act.', level: 'check' });
-    } else d.push({ topic: 'HIPAA', choice: 'Find out first', why: 'Whether HIPAA applies decides which de-identification standard you must meet.', level: 'check' });
-    if (base.mandated === 'public' || base.mandated === 'regulator') {
-      d.push({ topic: 'Mandated reporting', choice: 'FDAAA 801 / 42 CFR Part 11', why: 'Results reporting to ClinicalTrials.gov has required fields. Confirm which figures must be exact and which can be noised or suppressed.' });
+  const legal = legalLayer(base);
+
+  if (legal.consult) {
+    d.push({ topic: 'Applicable law', choice: 'Further legal consultation', why: CONSULT_TEXT, level: 'check' });
+  }
+  for (const law of legal.applicable) {
+    switch (law.id) {
+      case 'hipaa': {
+        const sh = impl['law.safeHarbor'];
+        d.push(
+          !sh
+            ? pend('HIPAA', 'Could you remove all 18 Safe Harbor identifiers')
+            : {
+                topic: 'HIPAA',
+                choice: sh === 'yes' ? 'Safe Harbor, 45 CFR 164.514(b)(2)' : 'Expert Determination, 45 CFR 164.514(b)(1)',
+                why:
+                  sh === 'yes'
+                    ? 'Remove the 18 listed identifiers and have no actual knowledge that the rest could identify someone.'
+                    : 'A qualified expert certifies the re-identification risk is very small. The technical analysis above is the evidence for that report.',
+              },
+        );
+        break;
+      }
+      case 'gdpr': {
+        const g = impl['law.gdpr'];
+        d.push(
+          !g
+            ? pend('GDPR', 'Could anyone link the released data back to a person')
+            : g === 'no'
+              ? { topic: 'GDPR', choice: 'Anonymous data, outside GDPR (Recital 26)', why: 'Document the anonymization assessment and revisit it as outside data grows.' }
+              : { topic: 'GDPR', choice: 'Treat as pseudonymized personal data', why: 'Needs a lawful basis (Art. 6, plus Art. 9 for health data) and a DPIA (Art. 35).', level: 'check' },
+        );
+        break;
+      }
+      case 'ccpa': {
+        const v = impl['law.ccpa'];
+        const exempt = has(c, 'hipaa');
+        d.push(
+          exempt
+            ? { topic: 'CCPA', choice: 'Likely exempt', why: 'Health data covered by HIPAA, and clinical trial data under federal human-subjects rules, are exempt from CCPA. HIPAA governs instead.' }
+            : !v
+              ? pend('CCPA', 'Can you publicly commit not to re-identify')
+              : v === 'yes'
+                ? { topic: 'CCPA', choice: 'Release as de-identified data', why: 'Keep the technical measures above, publish the no-re-identification commitment, and put it in every recipient contract.' }
+                : { topic: 'CCPA', choice: 'Still personal information', why: 'Without those commitments the data stays in scope: notice, opt-out of sale or sharing, and deletion rights all apply.', level: 'risk' },
+        );
+        break;
+      }
+      case 'coppa': {
+        const v = impl['law.coppa'];
+        d.push(
+          !v
+            ? pend('COPPA', 'Do you have verifiable parental consent')
+            : v === 'yes'
+              ? { topic: 'COPPA', choice: 'Consent in place', why: 'Keep collection to what the purpose needs and honor parents\u2019 requests to review or delete.' }
+              : { topic: 'COPPA', choice: 'Get consent before collecting', why: 'Collecting personal information from under-13s online without verifiable parental consent is not allowed. Local DP reduces what is collected but does not remove the requirement.', level: 'risk' },
+        );
+        break;
+      }
+      case 'ferpa': {
+        const v = impl['law.ferpa'];
+        d.push(
+          !v
+            ? pend('FERPA', 'Who receives the records')
+            : v === 'study'
+              ? { topic: 'FERPA', choice: 'Studies exception', why: 'Identifiable records can go to researchers working for the school under a written agreement that limits use and requires destruction afterwards.' }
+              : { topic: 'FERPA', choice: 'De-identified records only', why: 'Outside an exception, records must be de-identified so a reasonable person in the school community could not identify a student.', level: 'check' },
+        );
+        break;
+      }
+      case 'foia': {
+        const v = impl['law.foia'];
+        d.push(
+          !v
+            ? pend('FOIA', 'Does the submission include trade secrets')
+            : {
+                topic: 'FOIA',
+                choice: v === 'yes' ? 'Mark for Exemptions 4 and 6' : 'Rely on Exemption 6',
+                why:
+                  v === 'yes'
+                    ? 'Label confidential commercial material when submitting so the agency can withhold it, and rely on Exemption 6 for participants\u2019 medical information.'
+                    : 'Participant-level medical information is shielded by Exemption 6, but anything already aggregated may be released on request. Submit only what the agency needs.',
+              },
+        );
+        break;
+      }
     }
   }
-  if (isEU(c)) {
-    const g = impl['law.gdpr'];
-    d.push(
-      !g
-        ? pend('GDPR status', 'Could anyone link the released data back to a person')
-        : g === 'no'
-          ? { topic: 'GDPR status', choice: 'Anonymous data, outside GDPR (Recital 26)', why: 'Document the anonymization assessment and revisit it as outside data grows.' }
-          : { topic: 'GDPR status', choice: 'Pseudonymized personal data', why: 'Still personal data: needs a lawful basis (Art. 6, plus Art. 9 for health data) and a DPIA (Art. 35).', level: 'check' },
-    );
+  for (const note of legal.notes) d.push({ topic: 'Laws together', choice: 'Overlap', why: note });
+
+  if (base.mandated === 'public' || base.mandated === 'regulator') {
+    d.push({ topic: 'Mandated reporting', choice: 'Check the reporting rule', why: 'Rules like FDAAA 801 fix which results must be posted. Confirm which figures must be exact and which can be noised or suppressed.' });
   }
+
   const aud = impl['law.audience'];
   d.push(
     !aud
@@ -648,9 +727,9 @@ function lawPlan(c: Ctx): Decision[] {
           choice: aud === 'public' ? 'No contract possible' : aud === 'partners' ? 'Data use agreement' : 'Access controls and audit logs',
           why:
             aud === 'public'
-              ? 'Readers of a public release can’t be bound by contract, so the technical protection has to hold on its own.'
+              ? 'Readers of a public release can\u2019t be bound by contract, so the technical protection has to hold on its own.'
               : aud === 'partners'
-                ? 'Ban re-identification and linkage, require breach notice, and limit onward sharing. Add a business associate agreement if HIPAA applies.'
+                ? `Ban re-identification and linkage, require breach notice, and limit onward sharing.${has(c, 'hipaa') ? ' Add a business associate agreement if the partner handles PHI for you.' : ''}`
                 : 'Limit access to the minimum necessary and log who queries what.',
         },
   );

@@ -11,11 +11,11 @@ export const TECHNOLOGIES: Record<Leaf, Technology> = {
   centralDp: {
     name: 'Central differential privacy',
     summary:
-      'The data holder computes the statistics and adds calibrated random noise before publishing, so the output barely changes whether or not any one participant is in the data.',
+      'The data holder computes the statistics and adds calibrated random noise before publishing, so the output barely changes whether or not any one person is in the data.',
     limit: 'Small counts get noisy, and the budget runs out over repeated releases.',
     steps: [
-      'Set the unit of privacy to the participant, not the adverse event. One participant can report several events.',
-      'Cap how many cells one participant can affect. That cap is the sensitivity.',
+      'Set the unit of privacy to the person, not the individual event or transaction. One person can appear in several rows.',
+      'Cap how many cells one person can affect. That cap is the sensitivity.',
       'Fix a total ε and divide it across every planned release before the first one goes out.',
       'Add Laplace noise with scale sensitivity / ε to each count.',
       'Round, clamp at zero, and suppress or merge small cells. Post-processing does not use up budget.',
@@ -25,11 +25,11 @@ export const TECHNOLOGIES: Record<Leaf, Technology> = {
   localDp: {
     name: 'Local differential privacy',
     summary:
-      'Each participant randomizes their own answer before sending it, so the collector never sees true values.',
-    limit: 'Needs far more participants than central DP for the same accuracy.',
+      'Each person randomizes their own answer before sending it, so the collector never sees true values.',
+    limit: 'Needs far more people than central DP for the same accuracy.',
     steps: [
       'Choose a local mechanism, e.g. randomized response for yes/no items.',
-      'Set a per-participant ε. It is usually larger than in central DP.',
+      'Set a per-person ε. It is usually larger than in central DP.',
       'Collect the randomized reports and correct the estimates for the known noise.',
       'Check the sample is big enough for the error you can tolerate.',
     ],
@@ -63,7 +63,7 @@ export const TECHNOLOGIES: Record<Leaf, Technology> = {
       'Direct identifiers are removed and quasi-identifiers generalized until every record matches at least k−1 others.',
     limit: 'Vulnerable to linkage attacks, especially for rare diseases and small groups.',
     steps: [
-      'Remove direct identifiers (name, MRN, exact dates).',
+      'Remove direct identifiers (names, account or record numbers, exact dates).',
       'List the quasi-identifiers: age, ZIP, sex, site, visit dates.',
       'Choose k based on sensitivity, group sizes and what outside data exists.',
       'Generalize or suppress until every group has at least k rows.',

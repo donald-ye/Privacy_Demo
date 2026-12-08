@@ -3,6 +3,7 @@
 // recommendation with add-ons and notes driven by the cross-cutting questions
 // (outside data, repeat releases, law, mandate).
 
+import { legalLayer, type LegalLayer } from './laws';
 import type { Answers } from './questions';
 
 export type Leaf = 'centralDp' | 'localDp' | 'suppression' | 'synthetic' | 'kAnon' | 'funnel' | 'mpc';
@@ -59,14 +60,9 @@ export interface Recommendation {
   path: NodeId[];
   addOns: string[];
   notes: Note[];
+  /** Laws from Q5. Always non-empty in effect: if nothing matches, consult is true. */
+  legal: LegalLayer;
 }
-
-const LAW_ADD_ON: Record<string, string> = {
-  us: 'HIPAA de-identification rules and FDAAA 801 reporting requirements',
-  eu: 'GDPR (pseudonymized data is still personal data)',
-  both: 'HIPAA, FDAAA 801 and GDPR; design to whichever is stricter',
-  unsure: 'A data use agreement limiting how released results may be used',
-};
 
 /**
  * Returns null until the walk reaches a leaf. The law and outside-data
@@ -83,15 +79,17 @@ export function recommend(a: Answers): Recommendation | null {
   const notes: Note[] = [];
   const dp = leaf === 'centralDp' || leaf === 'localDp';
 
-  addOns.push(LAW_ADD_ON[a.law ?? 'unsure'] ?? LAW_ADD_ON.unsure!);
-
   if (dp) {
     if (a.repeat === 'yes') addOns.push('One privacy budget split across all planned releases');
     addOns.push('Small noisy counts suppressed or merged after noise is added');
   }
   if (leaf === 'mpc') addOns.push('Differential privacy on the output, if the output is published');
+  if (leaf === 'synthetic') addOns.push('Clear labelling as synthetic wherever it is shared');
   if (leaf === 'synthetic' && a.outside === 'likely') addOns.push('Train the generator with differential privacy');
   if (leaf === 'kAnon') addOns.push('l-diversity check on the sensitive column');
+  if (leaf === 'suppression' || leaf === 'kAnon') addOns.push('A data use agreement with recipients');
+  if (leaf === 'localDp') addOns.push('A clear notice to users that their answers are randomized');
+  if (leaf === 'funnel') addOns.push('An adversary test showing the sensitive attribute can\u2019t be predicted');
 
   if (a.outside === 'likely') {
     if (dp) {
@@ -119,7 +117,7 @@ export function recommend(a: Answers): Recommendation | null {
     notes.push({
       level: 'risk',
       title: 'Repeated releases',
-      text: 'Exact tables released over time can be subtracted from each other to isolate a single participant. Check each release against the earlier ones.',
+      text: 'Exact tables released over time can be subtracted from each other to isolate a single person. Check each release against the earlier ones.',
     });
   }
 
@@ -137,13 +135,5 @@ export function recommend(a: Answers): Recommendation | null {
       text: 'The regulator receives exact figures under its own confidentiality rules, and only the public table is noised.',
     });
   }
-  if (a.law === 'unsure') {
-    notes.push({
-      level: 'check',
-      title: 'Jurisdiction',
-      text: 'Work out which laws apply before release. The technical choice above holds either way, but the legal layer depends on it.',
-    });
-  }
-
-  return { leaf, path, addOns, notes };
+  return { leaf, path, addOns, notes, legal: legalLayer(a) };
 }

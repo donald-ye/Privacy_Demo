@@ -5,11 +5,19 @@ import {
 import type { Answers } from './questions';
 import { LEAVES, type Leaf } from './tree';
 
+// Legal screener presets (L1-L14) used across the tests.
+const HEALTH_FOIA: Answers = { identifiable: 'yes', euWork: 'no', euOffer: 'no', euTrack: 'no', caResidents: 'no', healthLinked: 'yes', healthEntity: 'yes', studentRecords: 'no', kidsOnline: 'no', kidsSite: 'no', foiaRequest: 'yes' };
+const EU_ONLY: Answers = { identifiable: 'yes', euWork: 'yes', caResidents: 'no', healthLinked: 'no', studentRecords: 'no', kidsOnline: 'no', kidsSite: 'no', foiaRequest: 'no' };
+const MANY: Answers = { identifiable: 'yes', euWork: 'no', euOffer: 'yes', caResidents: 'yes', caBusiness: 'yes', healthLinked: 'no', studentRecords: 'yes', schoolKept: 'yes', schoolFunded: 'yes', kidsOnline: 'yes', foiaRequest: 'no' };
+const CA_HEALTH: Answers = { caResidents: 'yes', caBusiness: 'yes', healthLinked: 'yes', healthEntity: 'yes' };
+const NONE: Answers = { identifiable: 'no', caResidents: 'no', healthLinked: 'no', studentRecords: 'no', kidsOnline: 'no', kidsSite: 'no', foiaRequest: 'no' };
+
 const BASES: Answers[] = [
-  { law: 'us', outside: 'likely', mandated: 'regulator', repeat: 'yes' },
-  { law: 'eu', outside: 'unlikely', mandated: 'no', repeat: 'no' },
-  { law: 'both', outside: 'likely', mandated: 'public' },
-  { law: 'unsure' },
+  { ...HEALTH_FOIA, outside: 'likely', mandated: 'regulator', repeat: 'yes' },
+  { ...EU_ONLY, outside: 'unlikely', mandated: 'no', repeat: 'no' },
+  { ...MANY, outside: 'likely', mandated: 'public' },
+  CA_HEALTH,
+  NONE,
 ];
 
 /**
@@ -42,14 +50,14 @@ describe('implementation questions', () => {
 
   it('every leaf gets technical and legal questions', () => {
     for (const leaf of LEAVES) {
-      const groups = new Set(implQuestions(leaf, { law: 'us' }, {}).map((q) => q.group));
+      const groups = new Set(implQuestions(leaf, HEALTH_FOIA, {}).map((q) => q.group));
       expect(groups.has('law')).toBe(true);
       expect(groups.size).toBeGreaterThan(1);
     }
   });
 
   it('sanitizeImpl drops junk and questions from other technologies', () => {
-    const base: Answers = { law: 'us' };
+    const base: Answers = HEALTH_FOIA;
     expect(sanitizeImpl('centralDp', base, null)).toEqual({});
     expect(sanitizeImpl('centralDp', base, { 'dp.releases': '1', 'ka.size': 'small', 'dp.error': '7', x: 'y' })).toEqual({ 'dp.releases': '1' });
     // dp.cap only applies when contributions can exceed one cell
@@ -87,7 +95,7 @@ describe('implementation plan', () => {
   });
 
   it('marks decisions pending before their questions are answered', () => {
-    const plan = implementationPlan('centralDp', { law: 'us' }, {});
+    const plan = implementationPlan('centralDp', HEALTH_FOIA, {});
     expect(plan.flatMap((s) => s.decisions).some((d) => d.pending)).toBe(true);
   });
 
@@ -104,6 +112,24 @@ describe('implementation plan', () => {
     expect(dpLabParams('centralDp', impl)).toBe('3.6:2:5:weighted');
     expect(dpLabParams('kAnon', impl)).toBeNull();
     expect(dpLabParams('centralDp', {})).toBeNull();
+  });
+
+  it('recommends legal consultation when no class law matches', () => {
+    const law = implementationPlan('kAnon', NONE, {})[1]!.decisions;
+    expect(law[0]!.choice).toBe('Further legal consultation');
+  });
+
+  it('gives one legal decision per triggered law', () => {
+    const law = implementationPlan('kAnon', { ...MANY, foiaRequest: 'yes' }, {})[1]!.decisions.map((d) => d.topic);
+    for (const t of ['GDPR', 'CCPA', 'COPPA', 'FERPA', 'FOIA']) expect(law).toContain(t);
+    expect(law).not.toContain('HIPAA');
+  });
+
+  it('marks CCPA as exempt alongside HIPAA and skips its follow-up', () => {
+    const base: Answers = CA_HEALTH;
+    expect(implQuestions('centralDp', base, {}).some((q) => q.id === 'law.ccpa')).toBe(false);
+    const ccpa = implementationPlan('centralDp', base, {})[1]!.decisions.find((d) => d.topic === 'CCPA')!;
+    expect(ccpa.choice).toBe('Likely exempt');
   });
 
   it('rejects the Privacy Funnel when no sensitive attribute is named', () => {

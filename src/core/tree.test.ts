@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { QUESTIONS, answer, decodeAnswers, encodeAnswers, progress, sanitize, visibleQuestions, type Answers } from './questions';
+import { QUESTIONS, answer, decodeAnswers, encodeAnswers, progress, questionList, sanitize, visibleQuestions, type Answers } from './questions';
 import { toMarkdown } from './report';
 import { TECHNOLOGIES } from './technologies';
 import { LEAVES, recommend, walk, type Leaf } from './tree';
@@ -10,7 +10,10 @@ function allCompleteAnswerSets(): Answers[] {
   const go = (a: Answers) => {
     const next = visibleQuestions(a).find((q) => a[q.id] === undefined);
     if (!next) return void out.push(a);
-    for (const o of next.options) go(answer(a, next.id, o.value));
+    // The legal screener is enumerated separately in laws.test.ts; here each
+    // screener question takes its first option to keep the count manageable.
+    const values = next.tag ? [next.options[0]!.value] : next.options.map((o) => o.value);
+    for (const v of values) go(sanitize({ ...a, [next.id]: v }));
   };
   go({});
   return out;
@@ -22,8 +25,9 @@ describe('questionnaire', () => {
     for (const q of QUESTIONS) expect(new Set(q.options.map((o) => o.value)).size).toBe(q.options.length);
   });
 
-  it('numbers exactly the five core questions', () => {
-    expect(QUESTIONS.filter((q) => q.number).map((q) => q.number)).toEqual([1, 2, 3, 4, 5]);
+  it('numbers the four technology questions; Q5 is the legal screener', () => {
+    expect(QUESTIONS.filter((q) => q.number).map((q) => q.number)).toEqual([1, 2, 3, 4]);
+    expect(QUESTIONS.filter((q) => q.section === 'legal' && q.tag).length).toBe(14);
   });
 
   it('sanitize drops junk, unknown ids, bad values and hidden answers', () => {
@@ -44,16 +48,45 @@ describe('questionnaire', () => {
   });
 
   it('round-trips through the URL encoding and rejects tampered input', () => {
-    const a: Answers = { release: 'aggregate', trust: 'curator', accuracy: 'yes', law: 'us' };
+    const a: Answers = { release: 'aggregate', trust: 'curator', accuracy: 'yes', healthLinked: 'yes', healthEntity: 'yes' };
     expect(decodeAnswers(encodeAnswers(a))).toEqual(a);
-    expect(decodeAnswers('release.aggregate~accuracy.<script>~law.us')).toEqual({ release: 'aggregate', law: 'us' });
+    expect(decodeAnswers('release.aggregate~accuracy.<script>~foiaRequest.yes')).toEqual({ release: 'aggregate', foiaRequest: 'yes' });
+    // links from before the screener (multi-choice `laws`) are ignored, not crashed on
+    expect(decodeAnswers('release.aggregate~laws.health,federal')).toEqual({ release: 'aggregate' });
+    // old-style links with the removed `law` question are ignored, not crashed on
+    expect(decodeAnswers('release.aggregate~law.us')).toEqual({ release: 'aggregate' });
     expect(decodeAnswers('')).toEqual({});
     expect(decodeAnswers('garbage')).toEqual({});
   });
 
   it('reports progress over visible questions only', () => {
-    expect(progress({})).toEqual({ answered: 0, total: 5 });
-    expect(progress({ release: 'aggregate' })).toEqual({ answered: 1, total: 7 });
+    // release, outside, mandated, plus the six screener gateways (L1, L5, L7, L9, L12, L14)
+    expect(progress({})).toEqual({ answered: 0, total: 9 });
+    expect(progress({ release: 'aggregate' })).toEqual({ answered: 1, total: 12 });
+  });
+});
+
+describe('conditional display', () => {
+  it('lists every numbered question, greying out the ones that do not apply', () => {
+    const before = questionList({});
+    expect(before.filter((x) => x.question.number).map((x) => x.question.number)).toEqual([1, 2, 3, 4]);
+    expect(before.find((x) => x.question.id === 'accuracy')!.skipped).toMatch(/Q1/);
+
+    const records = questionList({ release: 'records' });
+    expect(records.find((x) => x.question.id === 'accuracy')!.skipped).toMatch(/aggregate/);
+    expect(records.find((x) => x.question.id === 'trust')!.skipped).toMatch(/central and local/);
+    expect(records.find((x) => x.question.id === 'realValues')!.skipped).toBeNull();
+    // unnumbered follow-ups that don't apply are simply absent
+    expect(records.some((x) => x.question.id === 'repeat')).toBe(false);
+
+    const agg = questionList({ release: 'aggregate' });
+    expect(agg.every((x) => x.skipped === null)).toBe(true);
+  });
+
+  it('asks the trust question only for aggregate releases', () => {
+    expect(visibleQuestions({ release: 'aggregate' }).some((q) => q.id === 'trust')).toBe(true);
+    expect(visibleQuestions({ release: 'joint' }).some((q) => q.id === 'trust')).toBe(false);
+    expect(sanitize({ release: 'records', trust: 'curator' })).toEqual({ release: 'records' });
   });
 });
 
@@ -83,7 +116,7 @@ describe('decision tree', () => {
 
   it('routes the registry case to central DP with the regulator note', () => {
     const rec = recommend({
-      release: 'aggregate', trust: 'curator', outside: 'likely', accuracy: 'yes', repeat: 'yes', law: 'us', mandated: 'regulator',
+      release: 'aggregate', trust: 'curator', outside: 'likely', accuracy: 'yes', repeat: 'yes', healthLinked: 'yes', healthEntity: 'yes', foiaRequest: 'yes', mandated: 'regulator',
     })!;
     expect(rec.leaf).toBe('centralDp');
     expect(rec.path).toEqual(['root', 'aggregate', 'trust', 'centralDp']);
@@ -92,13 +125,13 @@ describe('decision tree', () => {
   });
 
   it('flags linkage risk for k-anonymity when outside data is likely', () => {
-    const rec = recommend({ release: 'records', realValues: 'yes', risk: 'reid', outside: 'likely', trust: 'curator', law: 'eu', mandated: 'no' })!;
+    const rec = recommend({ release: 'records', realValues: 'yes', risk: 'reid', outside: 'likely', trust: 'curator', identifiable: 'yes', euWork: 'yes', mandated: 'no' })!;
     expect(rec.leaf).toBe('kAnon');
     expect(rec.notes.some((n) => n.level === 'risk')).toBe(true);
   });
 
   it('warns about differencing for repeated exact releases', () => {
-    const rec = recommend({ release: 'aggregate', accuracy: 'no', repeat: 'yes', trust: 'curator', outside: 'unlikely', law: 'us', mandated: 'public' })!;
+    const rec = recommend({ release: 'aggregate', accuracy: 'no', repeat: 'yes', trust: 'curator', outside: 'unlikely', healthLinked: 'yes', healthEntity: 'yes', mandated: 'public' })!;
     expect(rec.leaf).toBe('suppression');
     expect(rec.notes.some((n) => n.title === 'Repeated releases')).toBe(true);
   });

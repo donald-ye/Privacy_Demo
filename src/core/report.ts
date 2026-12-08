@@ -1,7 +1,8 @@
 // Plain-text summary of a completed questionnaire, for the "Download summary" button.
 
 import type { PlanSection } from './implementation';
-import { QUESTIONS, type Answers } from './questions';
+import { CONSULT_TEXT } from './laws';
+import { QUESTIONS, optionLabel, type Answers } from './questions';
 import { TECHNOLOGIES } from './technologies';
 import type { Recommendation } from './tree';
 
@@ -14,12 +15,18 @@ export function toMarkdown(a: Answers, rec: Recommendation, date = new Date(), p
   for (const q of QUESTIONS) {
     const v = a[q.id];
     if (v === undefined) continue;
-    const label = q.options.find((o) => o.value === v)?.label ?? v;
-    lines.push(`- ${q.text} ${label}`);
+    lines.push(`- ${q.tag ? `${q.tag}. ` : ''}${q.text} ${optionLabel(q, v)}`);
   }
   lines.push('', `## Recommendation: ${tech.name}`, '', tech.summary, '');
   lines.push(`Main limitation: ${tech.limit}`, '');
   lines.push('### Combine with', '', ...rec.addOns.map((x) => `- ${x}`), '');
+  lines.push('### Laws to consider', '');
+  if (rec.legal.consult) lines.push(CONSULT_TEXT, '');
+  else {
+    for (const l of rec.legal.applicable) lines.push(`- **${l.short}** (${l.name}), triggered by ${l.rule}. ${l.requires}`);
+    for (const n of rec.legal.notes) lines.push(`- ${n}`);
+    lines.push('');
+  }
   if (rec.notes.length) {
     lines.push('### Notes', '');
     for (const n of rec.notes) lines.push(`- **${n.title}** (${n.level}). ${n.text}`);
